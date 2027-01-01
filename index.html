@@ -1,0 +1,703 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>My Spending</title>
+<link rel="manifest" href="manifest.json"><link rel="apple-touch-icon" href="icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="My Spending">
+<meta name="claude:search" content="A personal spending tracker. Upload credit card statement PDFs to see a pie chart by category, tap a slice for each purchase, and add store receipts to total grocery items. A simple budget app for a phone.">
+<style>
+:root{--bg:#f4f5f2;--card:#fff;--ink:#17201b;--mut:#66726b;--line:#e3e6e1;--acc:#1f6f50}
+@media (prefers-color-scheme:dark){:root{--bg:#101412;--card:#1a201d;--ink:#eef2ef;--mut:#9aa69f;--line:#2b332e;--acc:#5cc49a}}
+:root[data-theme="light"]{--bg:#f4f5f2;--card:#fff;--ink:#17201b;--mut:#66726b;--line:#e3e6e1;--acc:#1f6f50}
+:root[data-theme="dark"]{--bg:#101412;--card:#1a201d;--ink:#eef2ef;--mut:#9aa69f;--line:#2b332e;--acc:#5cc49a}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 -apple-system,system-ui,sans-serif}
+main{max-width:520px;margin:0 auto;padding:16px}
+h1{font-size:26px;margin:4px 0 12px}h2{font-size:18px;margin:0 0 8px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px;margin-bottom:12px}
+.btn,button,select,input,textarea{font:inherit;font-size:16px;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+.btn{display:block;text-align:center;font-weight:600;cursor:pointer;flex:1}
+.primary{background:var(--acc);border-color:var(--acc);color:var(--card)}
+.row{display:flex;gap:8px}.mut{color:var(--mut);font-size:14px}
+input[type=file]{display:none}textarea,select,input[type=text]{width:100%}
+svg{display:block;width:220px;height:220px;margin:0 auto 10px}path,circle{cursor:pointer}
+.line{display:flex;align-items:center;gap:10px;padding:11px 0;border-top:1px solid var(--line)}
+.line>div{flex:1;min-width:0;overflow-wrap:anywhere}.amt{font-variant-numeric:tabular-nums;font-weight:600;white-space:nowrap}
+.dot{width:12px;height:12px;border-radius:50%;flex:none}
+.pick{cursor:pointer}.line select{width:auto;padding:4px 6px;font-size:16px;margin-top:4px}
+.card[hidden]{display:none!important}.tabs{display:flex;gap:6px;margin-bottom:12px}.tabs button{flex:1;font-weight:600;padding:10px 2px;font-size:15px}.tabs button[aria-selected=true]{background:var(--acc);border-color:var(--acc);color:var(--card)}
+.up{color:#d1453b}.down{color:var(--acc)}
+.x{border:0;background:none;color:var(--mut);padding:4px 6px}
+</style>
+</head>
+<body>
+<main>
+<header style="display:flex;align-items:center;justify-content:space-between;position:relative">
+<h1>My Spending</h1><button id="menuBtn" aria-label="More options" aria-expanded="false" style="font-size:22px;line-height:1;padding:8px 14px">⋮</button>
+<div id="menu" class="card" hidden style="position:absolute;right:0;top:52px;z-index:5;box-shadow:0 8px 24px #0004;display:grid;gap:8px;padding:10px"><button id="resetAll" class="up">Reset all data</button><button id="openReport">Save report</button><button id="backup">Back up</button><label class="btn">Restore<input id="restore" type="file" accept=".json,application/json"></label></div>
+</header>
+<div id="panel"></div>
+<div class="card">
+  <label class="mut" for="forMonth">Uploads count toward</label>
+  <select id="forMonth" style="margin-bottom:8px"></select>
+  <div class="row">
+    <label class="btn primary">Add statement<input id="stmt" type="file" accept="application/pdf" multiple></label>
+  </div>
+  <details style="margin-top:10px"><summary class="mut">Paper receipt? Paste its text</summary>
+    <p class="mut">Take a photo, press and hold the text in Photos, Select All, Copy, then paste here.</p>
+    <textarea id="paste" rows="5" aria-label="Receipt text"></textarea>
+    <button id="addPaste" style="margin-top:6px">Add these items</button>
+  </details>
+  <div id="msg" class="mut" role="status" style="margin-top:8px">Loading your saved data…</div>
+</div>
+<input type="search" id="q" placeholder="Search a store or item" aria-label="Search" style="width:100%;margin-bottom:12px;font:inherit;background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:10px;padding:10px 12px">
+<div id="results"></div>
+<nav class="tabs" role="tablist"><button role="tab" data-tab="home" aria-selected="true">Overview</button><button role="tab" data-tab="history" aria-selected="false">History</button><button role="tab" data-tab="compare" aria-selected="false">Compare</button><button role="tab" data-tab="trends" aria-selected="false">Trends</button></nav>
+<div id="view"></div>
+</main>
+<script src="jspdf.umd.min.js"></script>
+<script src="pdf.min.js"></script>
+<script src="pdf.worker.min.js"></script>
+<script>
+const CATS=['Entertainment','Restaurant','Fast Food','Groceries','Bills','Other','Work'];
+const COL=['#8b5cf6','#f97316','#e11d48','#22a06b','#3b82f6','#94a3b8','#b45309'];
+const RULES=[
+['Entertainment',/netflix|spotify|hulu|disney|\bhbo|max\.com|paramount\+|peacock|youtube|apple\.com\/bill|steam ?(games|powered)|steampowered|playstation|xbox|nintendo|cinema|cinemark|\bmovie|fandango|theat(er|re)|\bamc\b|\bregal\b|ticketmaster|stubhub|seatgeek|eventbrite|live ?nation|concert|bowl(ing|ero)|\blanes\b|arcade|dave ?(&|and) ?bust|round ?1\b|main event|top ?golf|\bgolf|putt|escape ?room|trampoline|sky ?zone|urban air|skat(e|ing)|go[- ]?kart|k1 speed|laser ?tag|paintball|axe throw|billiard|climbing|casino|\bzoo\b|aquarium|museum|amusement|theme park|six flags|universal (studios|orlando)|seaworld|busch gardens|karaoke|comedy|audible|twitch/i],
+['Fast Food',/five ?guys|mc ?donald|burger king|wendy'?s|taco bell|chick-?fil|popeyes|\bkfc\b|\bsonic drive|arby'?s|in-?n-?out|whataburger|shake shack|chipotle|jack in the box|dairy queen|culver'?s|raising cane|zaxby|little caesar|domino'?s|checkers|rally'?s|panda express|\bsubway\b(?! ?fare)/i],
+['Restaurant',/uber ?\*? ?eats|doordash|grubhub|mcdonald|starbucks|chipotle|chick-?fil|wendy|taco|pizza|burger|\bcafe\b|caf[eé]|coffee|dunkin|subway(?! ?fare)|restaurant|grill|diner|sushi|bakery|kitchen|panera|popeyes|^tst ?\*|bar &|tavern|deli\b/i],
+['Groceries',/kroger|safeway|publix|aldi|lidl|trader joe|whole ?foods|wholefds|costco|sam'?s club|wal-?mart|wm supercenter|wegmans|h-?e-?b\b|sprouts|food lion|save ?a ?lot|petco|petsmart|chewy|pet ?supermarket|pet supplies|pet food|giant|stop ?& ?shop|shoprite|meijer|instacart|albertsons|grocery|grocer|\bmarket\b|food ?mart|harris teeter/i],
+['Bills',/electric|energy|power|water|utilit|comcast|xfinity|spectrum|verizon|at&t|\batt\b|t-?mobile|insurance|geico|progressive|state farm|allstate|internet|\brent\b|mortgage|interest charge|late fee|annual fee|phone|sewer|con ?ed|pseg|duke energy/i]];
+// receipt shorthand -> full words
+const ABBR={stwbry:'strawberry',strwbry:'strawberry',strawb:'strawberry',blubry:'blueberry',rasp:'raspberry',bnna:'banana',chs:'cheese',chse:'cheese',ched:'cheddar',chdr:'cheddar',mozz:'mozzarella',parm:'parmesan',mex:'mexican',chmex:'cheese mexican',chkn:'chicken',chix:'chicken',chk:'chicken',tndr:'tender',bnls:'boneless',brst:'breast',thgh:'thigh',grnd:'ground',bf:'beef',trky:'turkey',pltry:'poultry',brd:'bread',rl:'roll',rls:'rolls',dnt:'donut',dnts:'donuts',mpl:'maple',syrp:'syrup',napk:'napkin',twl:'towel',tp:'toilet paper',dgh:'dough',ndle:'noodle',ndl:'noodle',tom:'tomato',pot:'potato',chps:'chips',chp:'chip',crm:'cream',onio:'onion',yog:'yogurt',ygrt:'yogurt',btr:'butter',mlk:'milk',org:'organic',veg:'vegetable',frz:'frozen',wht:'white',whl:'whole',grn:'green',shrd:'shredded',shr:'shredded',ital:'italian',avo:'avocado',sce:'sauce',jce:'juice',ssg:'sausage',sal:'salted',frskies:'friskies',smfld:'smithfield',pbx:'publix'};
+const expand=raw=>raw.toLowerCase().replace(/[^a-z0-9%&$\/. ]/g,' ').split(/\s+/).map(w=>ABBR[w]||w).join(' ');
+// first match wins, so specific names come before general ones
+const ITEMS=[['Cat food',/friskies|fancy feast|meow mix|cat food|9 ?lives|sheba/],['Dog food',/dog food|pedigree|milk ?bone/],['Napkins',/napkin/],['Paper towels',/paper towel|bounty.*towel/],['Toilet paper',/toilet|bath tissue|charmin/],
+['Ice cream',/ice ?cream|gelato/],['Yogurt',/yogurt/],['Jam & jelly',/\bjam\b|jelly|preserves/],['Maple syrup',/maple.*syrup/],['Donuts',/donut|doughnut/],['Cereal',/cereal|cheerios|granola/],
+['Chips',/chips\b|\bchip\b|doritos|lays\b|pringles|^pring\b/],['Chipotle peppers',/chipotle/],['Peeled tomatoes',/peel.*tomato/],['Pasta sauce',/(pasta|marinara|tomato).*sauce/],
+['Mexican cheese',/cheese.*mexican|mexican.*cheese|(four|4|5) cheese.*mexican|fcy sh/],['Parmesan cheese',/parmesan/],['Cheddar cheese',/cheddar/],['Mozzarella cheese',/mozzarella/],['Cream cheese',/cream cheese/],['Cheese',/cheese/],
+['Chicken tender sub',/tender.*sub/],['Sub sandwich',/\bsub\b/],['Chicken thighs',/thigh/],['Chicken breast',/(chicken|boneless).*breast/],['Chicken',/chicken/],['Turkey cutlets',/turkey.*cutlet/],['Turkey',/turkey/],['Ground beef',/ground.*beef|ground chuck/],['Steak',/steak(?!.*sauce)(?<!beefsteak)/],['Pork chops',/pork.*chop/],['Bacon',/bacon/],['Sausage',/sausage/],['Ham',/\bham\b/],['Salmon',/salmon/],['Shrimp',/shrimp/],['Tuna',/tuna/],
+['Strawberries',/strawberr/],['Blueberries',/blueberr/],['Raspberries',/raspberr/],['Bananas',/banana/],['Apples',/\bapples?\b|\bgala\b|honeycrisp|\bfuji\b/],['Lemons',/lemons?\b(?!ade)/],['Limes',/\blimes?\b/],['Oranges',/\boranges?\b(?!.*juice)|clementine|mandarin/],['Grapes',/grapes?\b(?!fruit)/],['Avocados',/avocado/],
+['Tomatoes',/tomato/],['Onions',/onions?\b/],['Potatoes',/potato/],['Arugula',/arugula/],['Romaine lettuce',/romaine/],['Spinach',/spinach/],['Lettuce',/lettuce|spring mix/],['Carrots',/carrot/],['Zucchini',/zucchini/],['Garlic',/garlic(?!.*bread)/],['Cilantro',/cilantro/],['Parsley',/parsley/],['Basil',/basil/],['Paprika',/paprika/],['Bell peppers',/bell pepper/],
+['Eggs',/\beggs?\b/],['Plant milk',/(almond|oat|coconut) milk/],['Milk',/\bmilk\b|tg lee|\b2%/],['Peanut butter',/peanut ?butter|\bpb\b/],['Butter',/butter|whipped salted/],
+['Pizza dough',/pizza.*dough/],['Stir-fry noodles',/noodle.*stir|stir.*noodle|stirfry/],['Rolls',/\brolls?\b/],['French bread',/french bread/],['Cuban bread',/cuban bread/],['Bread',/bread|bagel|loaf/],
+['Pasta',/pasta|spaghetti|penne|noodle/],['Rice',/\brice\b/],['Juice',/juice/],['Coffee',/coffee/],['Water',/water\b|aquafina|dasani|zephyrhills/],['Soda',/soda|cola|sprite|pepsi|coke|dr pepper/]];
+const $=s=>document.getElementById(s);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const money=c=>(c<0?'-$':'$')+(Math.abs(c)/100).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+const sum=a=>a.reduce((t,x)=>t+x.c,0);
+const merchantKey=d=>d.toLowerCase().replace(/[^a-z ]/g,' ').replace(/\s+/g,' ').trim().split(' ').slice(0,3).join(' ');
+
+const MON=['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'];
+function dateParts(s){
+  let m=s.match(/^(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?/);
+  if(m) return {m:+m[1]-1,d:+m[2],y:m[3]?(m[3].length===2?2000+ +m[3]:+m[3]):0};
+  m=s.match(/^([a-z]{3})[a-z]*\.? (\d{1,2})(?:, (\d{4}))?/i);
+  return m?{m:MON.indexOf(m[1].toLowerCase()),d:+m[2],y:+(m[3]||0)}:null;
+}
+// latest full date printed in a file, used to work out the year of short dates
+function fileDate(lines){
+  const all=lines.join(' ').match(/\b(\d{1,2}\/\d{1,2}\/(\d{4}|\d{2})|(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.? \d{1,2}, \d{4})\b/gi)||[];
+  const max=Date.now()+45*864e5;
+  const t=all.map(dateParts).filter(p=>p&&p.m>=0&&p.m<12&&p.y>2000).map(p=>+new Date(p.y,p.m,p.d)).filter(t=>t<=max);
+  return t.length?Math.max(...t):0;
+}
+const key=(y,m)=>y+'-'+String(m+1).padStart(2,'0');
+const uploaded=f=>+f.id.slice(1,14);
+const lastMonth=()=>{const n=new Date(),d=new Date(n.getFullYear(),n.getMonth()-1,1);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')};
+function dateOf(f,date){
+  const ref=new Date(f.ref||uploaded(f)), p=date&&dateParts(date);
+  if(!p||p.m<0||p.m>11) return null;
+  let y=p.y;
+  if(!y){y=ref.getFullYear();if(+new Date(y,p.m,p.d)>+ref+7*864e5)y--}
+  return +new Date(y,p.m,p.d);
+}
+function monthOf(f,date){
+  if(f.as) return f.as; // uploads count toward the month chosen when they were added
+  const ref=new Date(f.ref||uploaded(f)), p=date&&dateParts(date);
+  if(!p||p.m<0||p.m>11) return key(ref.getFullYear(),ref.getMonth());
+  let y=p.y;
+  if(!y){y=ref.getFullYear();if(+new Date(y,p.m,p.d)>+ref+7*864e5)y--}
+  return key(y,p.m);
+}
+const monthName=k=>new Date(+k.slice(0,4),+k.slice(5)-1,1).toLocaleDateString('en-US',{month:'long'});
+const label=k=>new Date(+k.slice(0,4),+k.slice(5)-1,1).toLocaleDateString('en-US',{month:'long',year:'numeric'});
+const back=(k,n)=>{const d=new Date(+k.slice(0,4),+k.slice(5)-1-n,1);return key(d.getFullYear(),d.getMonth())};
+const isPublix=t=>/publix/i.test(t);
+const isCapOne=t=>/capit[ao]l ?one/i.test(t);
+const isCashBack=t=>/cash ?back|cash ?rewards?\b|daily cash|rewards? (redemption|credit)|redemption credit/i.test(t);
+const ignored=t=>isPublix(t)||isCapOne(t)||isCashBack(t);
+const cardRows=f=>f.rows.filter(r=>(f.manual||!ignored(r.d))&&!f.skip?.includes(monthOf(f,r.date)));
+// Publix counts from its receipts: use the printed totals when they look right, else add up the items
+function publixInfo(lines,rows){
+  if(!lines.some(isPublix)) return null;
+  const find=re=>lines.map(l=>l.trim().match(re)).filter(Boolean).reduce((t,m)=>t+Math.round(parseFloat(m[1].replace(/,/g,''))*100),0);
+  const items=sum(rows), printed=find(/^grand total\W*\$?\s*([\d,]+\.\d\d)/i)||find(/^(?:order )?total\W*\$?\s*([\d,]+\.\d\d)/i)||find(/^amount\s*:\s*\$?\s*([\d,]+\.\d\d)/i);
+  return {total:printed&&printed<=items*1.25&&printed>=items*.4?printed:items};
+}
+const amountOf=f=>f.type==='s'?sum(cardRows(f)):f.pub?f.pub.total:sum(f.rows);
+function parseStatement(lines){
+  const d='(?:\\d{1,2}/\\d{1,2}(?:/\\d{2,4})?|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\\.? \\d{1,2}(?:, \\d{4})?)';
+  const re=new RegExp('^('+d+')\\*?\\s+(?:'+d+'\\*?\\s+)?(.+?)\\s+(-?\\s?\\$?\\s?-?[\\d,]*\\.\\d{2})\\s*(CR|-)?[^\\dA-Za-z]*$','i');
+  const out=[];
+  for(const l of lines){
+    const m=l.match(re); if(!m) continue;
+    let desc=m[2].replace(/\s+\d+%\s+\$?[\d.]+$/,'').trim();
+    let c=Math.round(parseFloat(m[3].replace(/[^\d.]/g,''))*100);
+    if(m[3].includes('-')||m[4]) c=-c;
+    if(/payment|autopay|thank you|balance transfer/i.test(desc) && !/fee/i.test(desc)) continue;
+    out.push({date:m[1],d:desc,c});
+  }
+  return out;
+}
+function itemName(raw){
+  const s=expand(raw);
+  const hit=ITEMS.find(([,r])=>r.test(s)); if(hit) return hit[0];
+  const t=s.replace(/\b\d+(\.\d+)? ?(oz|lb|lbs|ct|pk|g|kg|ml|l|gal)\b/g,' ').replace(/\$?[\d.]+\/?/g,' ').replace(/[^a-z ]/g,' ').replace(/\b(publix|organic|gv|kro|kirkland|ks|great value|fresh|f|t)\b/g,' ').replace(/\s+/g,' ').trim();
+  return t?t[0].toUpperCase()+t.slice(1):'';
+}
+const rawKey=raw=>raw.toLowerCase().replace(/\s+/g,' ').trim();
+function parseReceipt(lines){
+  const out=[]; let held='', qtyNext=0;
+  for(let l of lines){
+    l=l.trim(); if(!l) continue;
+    if(/sub ?-?total|^total|\btotal\b.*\d\.\d\d|\btax\b|change|cash|visa|master|amex|discover|debit|credit|tender|balance|you saved|savings|coupon|discount|approved|\bauth\b|account|\bamount\s*:|\btip\b|reward|points/i.test(l)) {held='';continue;}
+    let q=l.match(/^(?:qty:? ?)?(\d{1,2}) ?(?:@|x|at) ?\$? ?(\d+\.\d\d)/i);
+    if(q){ // quantity line: belongs to the item just above, or the one that follows
+      const end=l.match(/(\d+\.\d\d)\s*[A-Z]{0,2}$/), c=Math.round((end&&end[1]!==q[2]?+end[1]:q[1]*q[2])*100);
+      if(held){out.push({raw:held,q:+q[1],c});held='';}
+      else if(out.length&&Math.abs(out[out.length-1].c-c)<2) out[out.length-1].q=+q[1];
+      else qtyNext=+q[1];
+      continue;
+    }
+    const m=l.match(/^(.*?)\s*\$?\s?(-?\d{1,4}\.\d\d)\s*-?\s*[A-Z]{0,2}\s*\*?$/);
+    if(!m){ if(/[a-z]{3}/i.test(l)&&!/\d{3}[-) ]\d{3}/.test(l)) held=l; continue; }
+    let name=m[1], c=Math.round(+m[2]*100), n=qtyNext||1; qtyNext=0;
+    const multi=name.match(/^(\d{1,2}) ?@ ?\d+ ?(?:for|\/)/i);
+    if((multi||/\b(lb|kg)\b.*@|@.*\/ ?(lb|kg)|^\$?[\d.]+ ?\/ ?(lb|kg)|^[\d.]+ ?(lb|kg)\b/i.test(name))&&held){name=held;n=multi?+multi[1]:1;}
+    if(!/[a-z]{2}/i.test(name)){ if(!held) continue; name=held; }
+    held='';
+    if(c<=0||/-\s*[A-Z]?$/.test(l)) continue;
+    let k=name.match(/\s(\d{1,2}) ?@ ?\$?\d+\.\d\d.*$/)||name.match(/^(\d{1,2}) ?[x@]? (?=[A-Za-z])/i)||name.match(/\b(?:qty:? ?|x ?)(\d{1,2})\b/i);
+    if(k){n=+k[1];name=name.replace(k[0],' ');}
+    name=name.replace(/\b\d{5,}\b/g,'').replace(/\s+\d+(\.\d+)? ?(lb|kg)? ?@.*$/i,'').trim();
+    name=name.replace(/^\d{1,2}\/\d{1,2}(\/\d{2,4})?\s+/,'');
+    if(name) out.push({raw:name,q:n,c});
+  }
+  return out;
+}
+
+let data={files:[],cats:{},names:{},once:{},itemCats:{},debt:{},fix:{}}, sel=null, showItems=false, which='all', store=null, tab='home', month=null, cur=null, span=1;
+async function initStore(){
+  try{
+    const [db,user]=await Promise.all([window.claude?.use('db'),window.claude?.use('user')]);
+    const id=db&&user&&await user.id();
+    if(id){
+      const col=db.collection('data/users/'+id);
+      store={
+        async load(){const s=await col.get();const o={files:[],cats:{},names:{},once:{},itemCats:{},debt:{},fix:{}};s.docs.forEach(x=>{const v=JSON.parse(x.data().j);x.id==='prefs'?Object.assign(o,v):o.files.push(v)});return o},
+        remote:true,
+        put:f=>col.doc(f.id).set({j:JSON.stringify(f)}),
+        del:i=>col.doc(i).delete(),
+        prefs:()=>col.doc('prefs').set({j:JSON.stringify({cats:data.cats,names:data.names,once:data.once,itemCats:data.itemCats,debt:data.debt,fix:data.fix})})
+      };
+    }
+  }catch(e){}
+  if(!store){
+    const save=()=>{localStorage.setItem('spend',JSON.stringify(data))};
+    store={async load(){try{return JSON.parse(localStorage.getItem('spend'))||data}catch(e){return data}},put:async()=>save(),del:async()=>save(),prefs:async()=>save()};
+  }
+}
+const saveErr=p=>p.catch(()=>{$('msg').textContent="Couldn't save that change. Check your connection and try again."});
+
+const ready=(async()=>{
+  await initStore();
+  try{data={once:{},itemCats:{},debt:{},fix:{},...await store.load()};$('msg').textContent='';}
+  catch(e){$('msg').textContent="Couldn't load saved data. Close and reopen before adding files."; throw e;}
+  render();
+})();
+
+async function pdfLines(file){
+  const pdf=await pdfjsLib.getDocument({data:await file.arrayBuffer()}).promise, lines=[];
+  for(let p=1;p<=pdf.numPages;p++){
+    const items=(await (await pdf.getPage(p)).getTextContent()).items.filter(i=>i.str.trim());
+    const rows=[];
+    for(const i of items){const y=i.transform[5];let r=rows.find(r=>Math.abs(r.y-y)<3);if(!r)rows.push(r={y,a:[]});r.a.push(i)}
+    rows.sort((a,b)=>b.y-a.y).forEach(r=>lines.push(r.a.sort((a,b)=>a.transform[4]-b.transform[4]).map(i=>i.str).join(' ').replace(/\s+/g,' ')));
+  }
+  return lines;
+}
+// card statement or list of items bought?
+function classify(lines){
+  const all=lines.join('\n'), s=parseStatement(lines), r=parseReceipt(lines);
+  const card=/minimum payment|payment due|credit limit|available credit|new balance|annual percentage|card ?member|statement closing|closing date/i.test(all);
+  const publix=lines.some(l=>/publix super ?markets?|publix\.com|^\W*publix\b(?!.*\d\.\d\d)/i.test(l.trim()));
+  const slip=/sub ?-?total|grand total|order total|sales tax|\bcashier\b|\breceipt\b|^\s*(tax|change)\b.*\d\.\d\d/im.test(all);
+  if(!r.length||(s.length&&(card||(!publix&&!slip&&s.length>=r.length*.5)))) return {type:'s',rows:s};
+  return {type:'r',rows:r};
+}
+async function addFile(name,type,rows,ref,pub,head,as){
+  const sig=type+JSON.stringify(rows);
+  const same=data.files.find(f=>f.type+JSON.stringify(f.rows)===sig);
+  if(same&&as===false&&same.as&&!same.skip) return (await sortFile(same))?'Sorted '+name+' by purchase date.':"Couldn't sort "+name+'.';
+  const reset=same||data.files.find(f=>f.skip&&f.name===name&&f.type===type&&f.rows.filter(a=>rows.some(b=>a.d===b.d&&a.c===b.c&&a.date===b.date)).length>f.rows.length/2);
+  if(reset&&!reset.skip) return name+' was already added.';
+  if(reset){try{await store.del(reset.id)}catch(e){return "Couldn't save "+name+'.'}data.files=data.files.filter(f=>f!==reset)}
+  const f={id:'f'+Date.now()+Math.floor(Math.random()*1000),name,type,rows,ref:ref||Date.now()};
+  if(pub) f.pub=pub;
+  if(head&&type==='r') f.head=head;
+  if(as!==false) f.as=as||$('forMonth').value;
+  data.files.push(f);
+  try{await store.put(f)}catch(e){data.files.pop();return "Couldn't save "+name+'.'}
+  const skip=type==='s'?rows.length-cardRows(f).length:0;
+  return (f.as?'For '+label(f.as)+': added ':'Sorted by date: added ')+(rows.length-skip)+(type==='s'?' purchase':' item')+(rows.length-skip===1?'':'s')+' from '+name+'.'+(skip?' Skipped '+skip+' Publix, Capital One or cash back line'+(skip>1?'s':'')+'.':'')+(pub?' '+money(pub.total)+' counted as Publix groceries.':'');
+}
+async function upload(input,byDate){
+  const files=[...input.files]; input.value=''; const notes=[];
+  try{await ready}catch(e){return}
+  for(const file of files){
+    $('msg').textContent='Reading '+file.name+'…';
+    try{
+      const lines=await pdfLines(file);
+      const {type,rows}=classify(lines);
+      if(!lines.length) notes.push(file.name+" is a picture with no readable text. Download the PDF from your bank's site, or paste receipt text.");
+      else if(!rows.length) notes.push("Found no purchases or items in "+file.name+'.');
+      else notes.push(await addFile(file.name,type,rows,fileDate(lines),type==='r'?publixInfo(lines,rows):null,lines.slice(0,3).join(' '),byDate?false:undefined));
+    }catch(e){notes.push("Couldn't open "+file.name+(e&&e.name==='PasswordException'?' (password protected).':'.'))}
+  }
+  $('msg').textContent=notes.join(' '); render();
+}
+$('q').oninput=search;
+// ⋮ menu and PDF report
+let downloads=null;
+Promise.resolve(window.claude?.use('downloads')).then(d=>downloads=d).catch(()=>{});
+const showMenu=on=>{$('menu').hidden=!on;$('menuBtn').setAttribute('aria-expanded',on)};
+showMenu(false);
+$('menuBtn').onclick=()=>showMenu($('menu').hidden);
+document.addEventListener('click',e=>{if(!e.target.closest('header'))showMenu(false)});
+// reset one month: its purchases, receipts, added bills, Sal entries and one-off changes
+const skipped=(f,r)=>f.skip?.includes(monthOf(f,r.date));
+function debtMonth(k){
+  const hit=everyTx().find(t=>t.id===k); if(hit) return hit.mk;
+  if(k.startsWith('auto:')) return k.slice(5);
+  const [id,part]=k.split(':'), f=data.files.find(x=>x.id===id); if(!f) return null;
+  return f.type==='s'?f.rows[+part]&&monthOf(f,f.rows[+part].date):monthOf(f);
+}
+async function resetMonth(m){
+  const ids=everyTx().filter(t=>t.mk===m&&t.id).map(t=>t.id);
+  Object.keys(data.debt).filter(k=>debtMonth(k)===m).forEach(k=>delete data.debt[k]);
+  ids.forEach(id=>delete data.once[id]);
+  const gone=[], changed=[];
+  data.files.forEach(f=>{
+    if(f.type==='r'){if(monthOf(f)===m)gone.push(f);return}
+    if(!f.rows.some(r=>monthOf(f,r.date)===m)) return;
+    f.skip=[...new Set([...(f.skip||[]),m])];
+    (f.rows.every(r=>skipped(f,r))?gone:changed).push(f);
+  });
+  data.files=data.files.filter(f=>!gone.includes(f));
+  for(const f of gone) await store.del(f.id);
+  for(const f of changed) await store.put(f);
+  await store.prefs();
+}
+async function openReset(m){
+  try{await ready}catch(err){return}
+  $('panel').innerHTML=`<div class="card"><h2>Remove ${label(m)} statements?</h2><p class="mut">Removes that month’s statements, receipts, added bills, Sal’s debt entries and moved or removed purchases. Other months stay. This can’t be undone, so back up first if unsure.</p><div class="row"><button id="resetNo" style="flex:1">Cancel</button><button id="resetYes" class="up" style="flex:1">Remove</button></div></div>`;
+  $('panel').scrollIntoView();
+  $('resetNo').onclick=()=>$('panel').innerHTML='';
+  $('resetYes').onclick=async e=>{
+    e.target.disabled=true;
+    try{await resetMonth(m);$('msg').textContent=label(m)+' statements removed. Add them again with Add statement.'}
+    catch(err){$('msg').textContent="Removing didn't finish. Close and reopen the app, then try again."}
+    $('panel').innerHTML='';month=null;sel=null;render();
+  };
+}
+// wipe everything saved: files, Sal's list and remembered changes
+$('resetAll').onclick=async()=>{
+  showMenu(false);
+  try{await ready}catch(err){return}
+  $('panel').innerHTML=`<div class="card"><h2>Reset all data?</h2><p class="mut">Removes every statement, receipt and added bill, Sal’s debt, and all your category moves and item names. This can’t be undone, so back up first if unsure.</p><div class="row"><button id="allNo" style="flex:1">Cancel</button><button id="allYes" class="up" style="flex:1">Reset all data</button></div></div>`;
+  $('panel').scrollIntoView();
+  $('allNo').onclick=()=>$('panel').innerHTML='';
+  $('allYes').onclick=async e=>{
+    e.target.disabled=true;
+    try{
+      for(const f of [...data.files]){await store.del(f.id);data.files=data.files.filter(x=>x!==f)}
+      data={files:[],cats:{},names:{},once:{},itemCats:{},debt:{},fix:{}};
+      await store.prefs();$('msg').textContent='All data was reset.';
+    }catch(err){$('msg').textContent="The reset didn't finish. Close and reopen the app, then try again."}
+    $('panel').innerHTML='';month=null;cur=null;sel=null;which='all';render();
+  };
+};
+// backup and restore
+async function giveFile(blob,name){
+  const file=new File([blob],name,{type:blob.type});
+  if(downloads) await downloads.save({filename:name,data:blob});
+  else if(navigator.canShare?.({files:[file]})) await navigator.share({files:[file]});
+  else{const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click()}
+}
+$('backup').onclick=async()=>{
+  showMenu(false);
+  try{await ready}catch(err){return}
+  const n=new Date(), name='My Spending backup '+n.getFullYear()+'-'+pad(n.getMonth()+1)+'-'+pad(n.getDate())+'.json';
+  try{await giveFile(new Blob([JSON.stringify({app:'my-spending',version:1,data})],{type:'application/json'}),name);$('msg').textContent='Backup ready. Keep it somewhere safe, like iCloud Drive.'}
+  catch(e){if(e?.name!=='AbortError')$('msg').textContent="Couldn't make the backup. Try again."}
+};
+function readBackup(text){
+  const b=JSON.parse(text), d=b&&b.data;
+  const ok=b.app==='my-spending'&&Array.isArray(d.files)&&d.files.every(f=>/^f\d+$/.test(f.id)&&typeof f.name==='string'&&(f.type==='s'||f.type==='r')&&Array.isArray(f.rows)&&f.rows.every(r=>Number.isFinite(r.c)));
+  if(!ok) throw new Error('not a backup');
+  return {cats:{},names:{},once:{},itemCats:{},debt:{},fix:{},...d};
+}
+async function restore(next){
+  const old=data.files;
+  for(const f of next.files) await store.put(f);
+  for(const f of old) if(!next.files.some(x=>x.id===f.id)) await store.del(f.id);
+  data=next; await store.prefs();
+}
+$('restore').onchange=async e=>{
+  const file=e.target.files[0]; e.target.value=''; if(!file) return;
+  showMenu(false);
+  try{await ready}catch(err){return}
+  let next;
+  try{next=readBackup(await file.text())}catch(err){$('msg').textContent="That isn't a My Spending backup file.";return}
+  $('panel').innerHTML=`<div class="card"><h2>Restore this backup?</h2><p class="mut">${esc(file.name)} has ${next.files.length} saved file${next.files.length===1?'':'s'}. It replaces what's in the app now.</p><div class="row"><button id="noRestore" style="flex:1">Cancel</button><button id="yesRestore" class="primary" style="flex:1">Restore</button></div></div>`;
+  $('noRestore').onclick=()=>$('panel').innerHTML='';
+  $('yesRestore').onclick=async ev=>{
+    ev.target.disabled=true;
+    try{await restore(next);$('msg').textContent='Backup restored.'}
+    catch(err){$('msg').textContent="Restore didn't finish. Try it again."}
+    $('panel').innerHTML='';render();
+  };
+};
+$('openReport').onclick=async()=>{
+  showMenu(false);
+  try{await ready}catch(err){return}
+  const n=new Date(), nowKey=key(n.getFullYear(),n.getMonth()), months=[...new Set([lastMonth(),nowKey,...monthsIn(allTx())])].sort().reverse();
+  const pick=tab==='history'&&month?month:tab==='compare'&&cur?cur:lastMonth();
+  $('panel').innerHTML=`<div class="card"><h2>Save report</h2><select id="repMonth" aria-label="Report month">${months.map(k=>`<option value="${k}" ${k===pick?'selected':''}>${label(k)}</option>`).join('')}</select><div class="row" style="margin-top:8px"><button id="repCancel" style="flex:1">Cancel</button><button id="repSave" class="primary" style="flex:1">Save report</button></div></div>`;
+  $('repCancel').onclick=()=>$('panel').innerHTML='';
+  $('repSave').onclick=()=>saveReport($('repMonth').value);
+};
+function buildReport(k){
+  const doc=new jspdf.jsPDF({unit:'pt',format:'letter'}), tx=allTx().filter(t=>t.mk===k&&!t.hidden);
+  const all=allTx().filter(t=>t.mk===k), clean=v=>String(v).replace(/[’‘]/g,"'").replace(/[—–]/g,'-').replace(/[^\x20-\x7e\xa0-\xff]/g,'');
+  let y=60;
+  const row=(a,b,size=11,bold=false)=>{
+    doc.setFont('helvetica',bold?'bold':'normal').setFontSize(size);
+    const lines=doc.splitTextToSize(clean(a),390), h=lines.length*size*1.3+3;
+    if(y+h>750){doc.addPage();y=60}
+    doc.text(lines,54,y);if(b!==undefined)doc.text(clean(b),558,y,{align:'right'});y+=h;
+  };
+  row('Financial records - '+label(k),undefined,18,true);
+  row('Net spending (Work not included)',money(spend(all)),13,true);y+=8;
+  CATS.forEach(c=>row(c,money(sum(all.filter(t=>t.cat===c)))));
+  CATS.forEach(c=>{const l=tx.filter(t=>t.cat===c);if(!l.length)return;y+=10;row(c,undefined,13,true);l.forEach(t=>row([t.date,t.d].filter(Boolean).join('  '),money(t.c),10))});
+  const items={};
+  data.files.filter(f=>f.type==='r'&&monthOf(f)===k).forEach(f=>f.rows.forEach(r=>{const n=itemKey(r);if(!n||data.itemCats[n]==='Removed')return;const x=items[n]||(items[n]={q:0,c:0});x.q+=r.q;x.c+=r.c}));
+  const list=Object.entries(items).sort((a,b)=>b[1].c-a[1].c);
+  if(list.length){y+=10;row('Items from receipts',undefined,13,true);list.forEach(([n,x])=>row(n+'  x'+x.q,money(x.c),10))}
+  return doc;
+}
+async function saveReport(k){
+  const name='Financial records '+k+'.pdf';
+  try{
+    const blob=buildReport(k).output('blob'), file=new File([blob],name,{type:'application/pdf'});
+    if(downloads) await downloads.save({filename:name,data:blob});
+    else if(navigator.canShare?.({files:[file]})) await navigator.share({files:[file]});
+    else{const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click()}
+    $('panel').innerHTML='';$('msg').textContent='Report for '+label(k)+' is ready.';
+  }catch(e){if(e?.name!=='AbortError')$('msg').textContent="Couldn't save the report. Try again."}
+}
+for(let i=0;i<24;i++){const n=new Date(),k=back(key(n.getFullYear(),n.getMonth()),i);$('forMonth').add(new Option(label(k),k,k===lastMonth(),k===lastMonth()))}
+$('stmt').onchange=e=>upload(e.target);
+$('addPaste').onclick=async()=>{
+  try{await ready}catch(e){return}
+  const rows=parseReceipt($('paste').value.split('\n'));
+  if(!rows.length){$('msg').textContent='No items with prices found. Each item needs its price on the same line.';return}
+  $('msg').textContent=await addFile('Pasted receipt '+new Date().toLocaleDateString(),'r',rows,fileDate($('paste').value.split('\n')),publixInfo($('paste').value.split('\n'),rows),$('paste').value.split('\n').slice(0,3).join(' '));$('paste').value='';render();
+};
+
+// your own choice wins; otherwise small charges are Work
+const catOf=(t,id)=>data.once[id]||data.cats[merchantKey(t.d)]||(t.c>0&&t.c<300?'Work':(RULES.find(([,r])=>r.test(t.d))||['Other'])[0]);
+const spend=tx=>sum(tx.filter(t=>t.cat!=='Work'));
+function pie(totals,total){
+  let a=-Math.PI/2, h='';
+  totals.forEach((v,i)=>{
+    if(v<=0) return;
+    const f=v/total, cat=CATS[i], o=sel&&sel!==cat?.35:1, attr=`fill="${COL[i]}" opacity="${o}" data-cat="${cat}" role="button" aria-label="${cat} ${money(v)}"`;
+    if(f>.9999) h+=`<circle cx="110" cy="110" r="105" ${attr}/>`;
+    else{const b=a+f*2*Math.PI,p=x=>(110+105*Math.cos(x)).toFixed(2)+' '+(110+105*Math.sin(x)).toFixed(2);
+      h+=`<path d="M110 110L${p(a)}A105 105 0 ${f>.5?1:0} 1 ${p(b)}Z" ${attr}/>`;a=b;}
+  });
+  return `<svg viewBox="0 0 220 220">${h}</svg>`;
+}
+const itemKey=r=>{const b=itemName(r.raw);return data.fix[rawKey(r.raw)]||(b&&(data.names[b]||b))};
+const fileTx=()=>data.files.flatMap(f=>{
+  const mk=monthOf(f), out=[];
+  if(f.type==='s') f.rows.forEach((r,i)=>{if((!f.manual&&ignored(r.d))||skipped(f,r))return;const id=f.id+':'+i;out.push({...r,f,id,cat:catOf(r,id),mk:monthOf(f,r.date)})});
+  else{
+    if(f.pub){const id=f.id+':pub', c=f.pub.total;out.push({d:'Publix — '+f.name,date:'',c,f,id,cat:data.once[id]||(c>0&&c<300?'Work':'Groceries'),mk,fixed:true})}
+    f.rows.forEach(r=>{const n=itemKey(r), to=data.itemCats[n];if(!n||!to||to==='Groceries')return;
+      if(to!=='Removed')out.push({d:n,date:'Item from '+f.name,c:r.c,f,cat:to,mk,item:n});
+      out.push({c:-r.c,f,cat:'Groceries',mk,hidden:true})});
+  }
+  return out;
+});
+// Spectrum is added every finished month from December 2026, unless that month already has a Spectrum charge
+const AUTO={name:'Spectrum',c:6000,start:'2026-12'};
+// Publix charges on a card statement vs. receipts dated within that statement's period
+function publixChecks(){
+  const used=new Set(), out=[], day=t=>new Date(t).toLocaleDateString('en-US',{month:'short',day:'numeric'});
+  const ym=t=>{const d=new Date(t);return key(d.getFullYear(),d.getMonth())};
+  data.files.filter(f=>f.type==='s'&&!f.manual).forEach(f=>{
+    const dates=f.rows.map(r=>dateOf(f,r.date)).filter(Boolean);
+    const groups={};
+    f.rows.forEach(r=>{if(!isPublix(r.d)||skipped(f,r))return;const t=dateOf(f,r.date);const g=f.as||(t?ym(t):monthOf(f,r.date));groups[g]=(groups[g]||0)+r.c});
+    if(!Object.keys(groups).length||!dates.length) return;
+    const from=Math.min(...dates), to=Math.max(...dates);
+    Object.entries(groups).forEach(([mk,card])=>{
+      let rec=0;
+      data.files.forEach(x=>{
+        if(!x.pub||used.has(x.id)) return;
+        const t=new Date(x.ref||uploaded(x)).setHours(0,0,0,0);
+        if(t<from||t>to||(!f.as&&ym(t)!==mk)) return;
+        used.add(x.id);rec+=x.pub.total;
+      });
+      out.push({id:'miss:'+f.id+':'+mk,f,mk,card,rec,missing:card-rec,range:day(from)+' – '+day(to)});
+    });
+  });
+  return out;
+}
+function everyTx(){
+  const tx=fileTx(), last=lastMonth();
+  publixChecks().forEach(k=>{if(k.missing>0)tx.push({d:'Publix — missing receipts',date:'Card '+k.range,c:k.missing,f:k.f,id:k.id,cat:data.once[k.id]||'Groceries',mk:k.mk,fixed:true})});
+  for(let k=AUTO.start;k<=last;k=back(k,-1)){
+    if(tx.some(t=>t.mk===k&&!t.item&&!t.hidden&&t.c>0&&/spectrum/i.test(t.d))) continue;
+    const id='auto:'+k;
+    tx.push({d:AUTO.name,date:'Automatic monthly',c:AUTO.c,f:{id:'auto'},id,cat:data.once[id]||'Bills',mk:k,fixed:true});
+  }
+  return tx;
+}
+const allTx=()=>everyTx().filter(t=>t.cat!=='Removed');
+const monthsIn=tx=>[...new Set(tx.map(t=>t.mk))].sort().reverse();
+const salBtn=(k,n,c)=>`<button data-sal="${esc(k)}" data-n="${esc(n)}" data-c="${c}" style="display:block;width:100%;margin-top:6px">${data.debt[k]?'✓ In Sal’s debt (tap to take out)':'Add to Sal’s debt'}</button>`;
+let confirmSal=false;
+function salHtml(){
+  const l=Object.entries(data.debt), total=sum(l.map(([,v])=>v));
+  let h=`<div class="card"><h2>Sal’s Debt</h2>`;
+  if(!l.length) return h+'<div class="mut">Tap a purchase or grocery item, then “Add to Sal’s debt”.</div></div>';
+  h+=l.map(([k,v])=>`<div class="line"><div>${esc(v.n)}</div><span class="amt">${money(v.c)}</span><button class="x" data-unsal="${esc(k)}" aria-label="Take out">✕</button></div>`).join('');
+  h+=`<div class="line"><div>Total</div><span class="amt">${money(total)}</span></div><div class="line" style="font-size:20px"><div><b>Sal owes you</b></div><span class="amt">${money(Math.round(total/2))}</span></div>`;
+  h+=`<button id="copySal" class="primary" style="width:100%;margin-top:6px">Copy message for Sal</button><div id="salMsg" class="mut" role="status" style="margin-top:6px;user-select:text"></div>`;
+  return h+`<button id="clearSal" style="width:100%;margin-top:6px">${confirmSal?'Tap again to clear the list':'Sal paid — clear list'}</button></div>`;
+}
+const chips=(attr,val,now)=>`<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px">${CATS.filter(c=>c!==now).map(c=>`<button data-to="${c}" ${attr}="${esc(val)}">${c}</button>`).join('')}<button data-to="Removed" class="up" ${attr}="${esc(val)}">Remove from list</button></div>`;
+let adding=false;
+const pad=n=>String(n).padStart(2,'0');
+function billForm(){
+  if(!adding) return '<button id="addBill" class="primary" style="width:100%;margin-bottom:8px">+ Add bill</button>';
+  const n=new Date(), today=n.getFullYear()+'-'+pad(n.getMonth()+1)+'-'+pad(n.getDate());
+  const want=tab==='history'&&month?month:lastMonth(), date=today.startsWith(want)?today:want+'-01';
+  return `<div style="display:grid;gap:8px;margin-bottom:12px"><input type="text" id="billName" placeholder="Name, like Rent" aria-label="Bill name"><input type="text" id="billAmt" inputmode="decimal" placeholder="Amount" aria-label="Amount"><label class="mut">Date<input type="date" id="billDate" value="${date}" style="display:block;width:100%"></label><div class="row"><button id="cancelBill" style="flex:1">Cancel</button><button id="saveBill" class="primary" style="flex:1">Save</button></div></div>`;
+}
+function breakdown(tx,rec,picker){
+  const totals=CATS.map(c=>sum(tx.filter(t=>t.cat===c)));
+  const pos=totals.reduce((t,v,i)=>t+(CATS[i]==='Work'?0:Math.max(v,0)),0);
+  let h=`<div class="card">${picker}${pos>0?pie(totals.map((v,i)=>CATS[i]==='Work'?0:v),pos):''}<div style="text-align:center;margin-bottom:8px"><b>${money(spend(tx))}</b> <span class="mut">net spending</span></div>`;
+  CATS.forEach((c,i)=>{const n=tx.filter(t=>t.cat===c&&!t.hidden).length;h+=`<div class="line pick" data-cat="${c}" role="button" tabindex="0"><span class="dot" style="background:${COL[i]}"></span><div>${c}<div class="mut">${n} purchase${n===1?'':'s'}${c==='Work'?' · not in total':pos&&totals[i]>0?' · '+Math.round(totals[i]/pos*100)+'%':''}</div></div><span class="amt">${money(totals[i])}</span></div>`});
+  h+='</div>';
+  if(sel){
+    const list=tx.filter(t=>t.cat===sel&&!t.hidden), moved=-sum(tx.filter(t=>t.cat===sel&&t.hidden));
+    h+=`<div class="card" id="detail"><h2>${sel} purchases</h2>`;
+    if(sel==='Bills') h+=billForm();
+    if(sel==='Groceries'){const months=new Set(tx.map(t=>t.mk));
+      publixChecks().filter(k=>months.has(k.mk)).forEach(k=>{h+=`<div class="line" style="display:block;margin-bottom:8px"><b>Publix check</b> <span class="mut">${esc(k.range)}</span><div style="display:flex;justify-content:space-between"><span>Card statement</span><span class="amt">${money(k.card)}</span></div><div style="display:flex;justify-content:space-between"><span>Your receipts</span><span class="amt">${money(k.rec)}</span></div><div style="display:flex;justify-content:space-between" class="${k.missing>0?'up':'down'}"><b>${k.missing>0?'Missing receipts (added)':k.missing<0?'Receipts are over by':'Matches'}</b><span class="amt">${k.missing?money(Math.abs(k.missing)):''}</span></div></div>`});}
+    if(sel==='Groceries') h+=`<button id="itemsBtn" class="primary" style="width:100%;margin-bottom:8px">${showItems?'Hide':'See'} items bought</button>`;
+    if(sel==='Groceries'&&showItems) h+=itemsHtml(rec);
+    if(moved) h+=`<div class="mut">${money(moved)} in moved or removed items is taken off this total.</div>`;
+    h+=`<details id="stmts"><summary class="btn">Show statements (${list.length})</summary>`+(list.map(t=>`<details class="line" style="display:block"><summary style="display:flex;gap:10px"><span style="flex:1;min-width:0;overflow-wrap:anywhere">${esc(t.d)}<br><span class="mut">${esc(t.date)}${t.date?' · ':''}tap to move</span></span><span class="amt">${money(t.c)}</span></summary>${t.item?chips('data-item',t.item,t.cat):(t.fixed?'':`<label class="mut" style="display:block;margin-top:6px"><input type="checkbox"> All purchases from this store</label>`)+chips('data-id',t.id,t.cat)}${t.item?'':salBtn(t.id,t.d,t.c)}</details>`).join('')||'<div class="mut">Nothing here.</div>')+'</details>';
+    h+='</div>';
+  }
+  return h;
+}
+function compareHtml(tx){
+  const months=monthsIn(tx);
+  if(!months.includes(cur)) cur=months[0];
+  const window_=Array.from({length:span},(_,i)=>back(cur,i+1)), have=window_.filter(k=>months.includes(k));
+  const opts=[[1,'Last month'],[3,'Last 3 months'],[6,'Last 6 months'],[12,'Last year']];
+  let h=`<div class="card"><label class="mut" for="cur">Month</label><select id="cur">${months.map(k=>`<option value="${k}" ${k===cur?'selected':''}>${label(k)}</option>`).join('')}</select><label class="mut" for="span">Compare with</label><select id="span">${opts.map(([v,t])=>`<option value="${v}" ${v===span?'selected':''}>${t}</option>`).join('')}</select>`;
+  if(!have.length) return h+`<p class="mut">No statements for ${span===1?label(window_[0]):'the '+span+' months before '+label(cur)} yet. Add older statements to compare.</p></div>`;
+  const now=tx.filter(t=>t.mk===cur), before=tx.filter(t=>have.includes(t.mk));
+  const rows=CATS.filter(c=>c!=='Work').map((c,i)=>{const a=sum(now.filter(t=>t.cat===c)),b=Math.round(sum(before.filter(t=>t.cat===c))/have.length);return {c,i,a,b,d:a-b}});
+  const total=spend(now)-Math.round(spend(before)/have.length);
+  const basis=span===1?label(window_[0]):`your monthly average (${have.length} of ${span} months have data)`;
+  const diff=d=>d>0?`<span class="amt up">▲ ${money(d)} more</span>`:d<0?`<span class="amt down">▼ ${money(-d)} less</span>`:'<span class="amt mut">Same</span>';
+  const line=r=>`<div class="line"><span class="dot" style="background:${COL[r.i]}"></span><div>${r.c}<div class="mut">${money(r.a)} vs ${money(r.b)}</div></div>${diff(r.d)}</div>`;
+  const more=rows.filter(r=>r.d>0).sort((a,b)=>b.d-a.d), less=rows.filter(r=>r.d<0).sort((a,b)=>a.d-b.d);
+  h+=`<p class="mut">${label(cur)} compared with ${basis}.</p><div style="text-align:center;font-size:20px">${diff(total)} <span class="mut">overall</span></div></div>`;
+  h+=`<div class="card"><h2>Spent more</h2>${more.map(line).join('')||'<div class="mut">Nothing went up.</div>'}</div><div class="card"><h2>Saved</h2>${less.map(line).join('')||'<div class="mut">Nothing went down.</div>'}</div>`;
+  return h+'<div class="mut" style="margin:0 4px 12px">A month can look low if its statements aren’t all added yet.</div>';
+}
+function removedHtml(){
+  const l=everyTx().filter(t=>t.cat==='Removed').map(t=>({attr:'data-id',v:t.id,n:t.d+' · '+money(t.c)}))
+    .concat(Object.keys(data.itemCats).filter(n=>data.itemCats[n]==='Removed').map(n=>({attr:'data-item',v:n,n:n+' (grocery item)'})));
+  return l.length?`<details class="card"><summary>Removed (${l.length})</summary>${l.map(x=>`<div class="line"><div>${esc(x.n)}</div><button data-restore ${x.attr}="${esc(x.v)}">Restore</button></div>`).join('')}</details>`:'';
+}
+// search everything, including charges that are ignored in totals
+const ALIAS={amazon:['amazon','amzn'],amzn:['amazon','amzn'],walmart:['walmart','wal-mart','wm supercenter'],mcdonalds:["mcdonald"]};
+function search(){
+  const q=$('q').value.trim().toLowerCase();
+  $('view').hidden=!!q; document.querySelector('.tabs').style.display=q?'none':'';
+  if(!q){$('results').innerHTML='';return}
+  const terms=ALIAS[q]||[q], hit=s=>terms.some(t=>String(s).toLowerCase().includes(t));
+  const found=everyTx().filter(t=>!t.hidden&&!t.item&&(hit(t.d)||hit(t.cat))).map(t=>({d:t.d,sub:[t.date,label(t.mk),t.cat==='Removed'?'removed, not counted':t.cat].filter(Boolean).join(' · '),c:t.c,count:t.cat!=='Removed'&&t.cat!=='Work'}));
+  data.files.filter(f=>f.type==='s').forEach(f=>f.rows.filter(r=>!f.manual&&ignored(r.d)&&!skipped(f,r)&&hit(r.d)).forEach(r=>found.push({d:r.d,sub:r.date+' · ignored on card statement',c:r.c,count:false})));
+  const items=data.files.filter(f=>f.type==='r').flatMap(f=>{const store=hit(f.name+' '+(f.head||'')+(f.pub?' publix':''));
+    return f.rows.filter(r=>store||hit(r.raw)||hit(itemKey(r))).map(r=>({d:(itemKey(r)||r.raw)+' ×'+r.q,sub:'Receipt: '+r.raw+' · '+label(monthOf(f)),c:r.c}))});
+  const list=a=>a.map(x=>`<div class="line"><div>${esc(x.d)}<div class="mut">${esc(x.sub)}</div></div><span class="amt">${money(x.c)}</span></div>`).join('');
+  let h='';
+  if(found.length) h+=`<div class="card"><h2>Purchases (${found.length})</h2><div class="mut">Counted in your totals: <b>${money(sum(found.filter(x=>x.count)))}</b></div>${list(found)}</div>`;
+  if(items.length) h+=`<div class="card"><h2>Receipt items (${items.length})</h2><div class="mut">Items add up to ${money(sum(items))}</div>${list(items)}</div>`;
+  $('results').innerHTML=h||'<div class="card mut">Nothing found.</div>';
+}
+// latest finished month against the average of up to 3 months before it
+function trendsHtml(tx){
+  const n=new Date(), nowKey=key(n.getFullYear(),n.getMonth());
+  const done=monthsIn(tx).filter(k=>k<nowKey);
+  if(done.length<2) return '<div class="card"><h2>Spending trends</h2><div class="mut">Trends appear once you have two finished months of spending. This month is left out until it ends.</div></div>';
+  const show=done.slice(0,6).reverse(), latest=done[0], prior=done.slice(1,4);
+  const total=(k,c)=>sum(tx.filter(t=>t.mk===k&&t.cat===c));
+  const short=k=>new Date(+k.slice(0,4),+k.slice(5)-1,1).toLocaleDateString('en-US',{month:'short'});
+  const rows=CATS.map((c,i)=>{if(c==='Work')return null;const v=show.map(k=>total(k,c)),a=total(latest,c),b=Math.round(prior.reduce((t,k)=>t+total(k,c),0)/prior.length);
+    if(!v.some(x=>x))return null;const d=a-b;return {c,i,v,a,b,d,dir:Math.abs(d)<=Math.max(500,Math.abs(b)*.1)?0:Math.sign(d)}}).filter(Boolean);
+  const card=r=>{const max=Math.max(1,...r.v);
+    const change=r.b>0?' ('+Math.round(Math.abs(r.d)/r.b*100)+'%)':'';
+    const tag=r.dir>0?`<span class="amt up">▲ ${money(r.d)}${change}</span>`:r.dir<0?`<span class="amt down">▼ ${money(-r.d)}${change}</span>`:'<span class="amt mut">About the same</span>';
+    return `<div class="line" style="display:block"><div style="display:flex;justify-content:space-between;gap:8px"><b><span class="dot" style="display:inline-block;background:${COL[r.i]}"></span> ${r.c}</b>${tag}</div><div class="mut">${money(r.a)} vs ${money(r.b)} usual</div><div style="display:flex;gap:6px;margin-top:6px">${r.v.map((x,j)=>`<div style="flex:1;text-align:center" title="${money(x)}"><div style="height:44px;display:flex;align-items:flex-end"><div style="width:100%;height:${Math.max(2,Math.round(Math.max(x,0)/max*44))}px;background:${COL[r.i]};border-radius:3px"></div></div><div class="mut" style="font-size:11px">${short(show[j])}<br>$${Math.round(x/100).toLocaleString('en-US')}</div></div>`).join('')}</div></div>`};
+  const group=(title,dir)=>{const l=rows.filter(r=>r.dir===dir).sort((a,b)=>Math.abs(b.d)-Math.abs(a.d));return l.length?`<div class="card"><h2>${title}</h2>${l.map(card).join('')}</div>`:''};
+  return `<p class="mut">${label(latest)} compared with your average for ${prior.length===1?label(prior[0]):'the '+prior.length+' months of data before it'}. This month is left out until it ends.</p>`+group('▲ Increasing',1)+group('▼ Decreasing',-1)+group('Steady',0);
+}
+// move a file from its chosen month back to the dates printed on it
+async function sortFile(f){
+  const as=f.as; delete f.as;
+  try{await store.put(f);return true}catch(e){f.as=as;return false}
+}
+function sortHtml(){
+  const l=data.files.filter(f=>f.as&&!f.manual);
+  return `<div class="card"><h2>Sort statements by month</h2><p class="mut">For statements with purchases from several months. Each purchase goes to the month of its date.</p><label class="btn primary">Add and sort statement<input id="sortStmt" type="file" accept="application/pdf" multiple></label>${l.length?`<details style="margin-top:10px"><summary class="mut">Sort ones already added (${l.length})</summary>${l.map(f=>`<div class="line"><div>${esc(f.name)}<div class="mut">Filed under ${label(f.as)}</div></div><button data-sort="${f.id}">Sort by date</button></div>`).join('')}</details>`:''}</div>`;
+}
+function render(){
+  document.querySelectorAll('[data-tab]').forEach(b=>b.setAttribute('aria-selected',b.dataset.tab===tab));
+  const stm=data.files.filter(f=>(f.type==='s'&&!f.manual)||f.pub), rec=data.files.filter(f=>f.type==='r');
+  if(which!=='all'&&!stm.some(f=>f.id===which)) which='all';
+  const tx=allTx(), months=monthsIn(tx);
+  if(month&&!months.includes(month)) month=null;
+  let h='';
+  if(!tx.length&&tab!=='home') h+='<div class="card"><h2>No statements yet</h2><div class="mut">Tap Add statement and pick a PDF from your Files app.</div></div>';
+  else if(tab==='home'){const k=lastMonth();
+    h+=breakdown(tx.filter(t=>t.mk===k),rec.filter(f=>monthOf(f)===k),`<h2 style="text-align:center">${label(k)}</h2>`+(tx.some(t=>t.mk===k&&t.f.id!=='auto')?'':'<p class="mut" style="text-align:center">Nothing added for last month yet. Earlier months are in History.</p>'));}
+  else if(tab==='compare') h+=compareHtml(tx);
+  else if(tab==='trends') h+=trendsHtml(tx);
+  else if(!month) h+=`<div class="card"><h2>Past months</h2>${months.map(k=>`<div class="line pick" data-month="${k}" role="button" tabindex="0"><div>${label(k)}</div><span class="amt">${money(spend(tx.filter(t=>t.mk===k)))}</span><span class="mut">›</span></div>`).join('')}</div>`;
+  else h+=`<div class="row" style="margin-bottom:12px"><button id="backBtn">‹ All months</button><button id="resetThis" class="up" style="margin-left:auto">Remove ${monthName(month)} statements</button></div>`+breakdown(tx.filter(t=>t.mk===month),rec.filter(f=>monthOf(f)===month),`<h2 style="text-align:center">${label(month)}</h2>`);
+    if(tab==='home') h+=removedHtml();
+  if(tab==='history'&&!month) h=sortHtml()+h;
+  if(data.files.length&&tab==='home') h=`<details class="card"><summary>Your statements and receipts (${data.files.length})</summary>${data.files.map(f=>`<div class="line"><div>${esc(f.name)}<div class="mut">${f.manual?'Added by you':f.type==='s'?'Statement':f.pub?'Publix (counted in totals)':'Receipt'} · ${(f.type==='s'?cardRows(f):f.rows).length} rows · ${money(amountOf(f))}</div></div><button class="x" data-del="${f.id}">Remove</button></div>`).join('')}<button id="resetLast" class="up" style="width:100%;margin-top:10px">Remove ${monthName(lastMonth())} statements</button></details>`+h;
+  h+=salHtml();
+  const open_=[...$('view').querySelectorAll('details[open]>summary')].map(x=>x.textContent.replace(/\d+/g,''));
+  $('view').innerHTML=h;
+  $('view').querySelectorAll('details>summary').forEach(x=>{if(open_.includes(x.textContent.replace(/\d+/g,'')))x.parentNode.open=true});
+  search();
+}
+document.querySelector('.tabs').onclick=e=>{const b=e.target.closest('[data-tab]');if(!b)return;tab=b.dataset.tab;adding=false;sel=null;showItems=false;month=null;render()};
+function itemsHtml(rec){
+  const g={};
+  rec.forEach(f=>f.rows.forEach(r=>{const n=itemKey(r);if(!n)return;if((data.itemCats[n]||'Groceries')!=='Groceries')return;const x=g[n]||(g[n]={q:0,c:0,raw:[],bases:new Set,fixed:false});x.q+=r.q;x.c+=r.c;x.bases.add(r.raw);if(data.fix[rawKey(r.raw)])x.fixed=true;x.raw.push({k:f.id+':r'+f.rows.indexOf(r),n:n+' ×'+r.q,o:r.raw,c:r.c})}));
+  const e=Object.entries(g).sort((a,b)=>b[1].c-a[1].c);
+  if(!e.length) return '<div class="mut" style="margin-bottom:8px">Card statements don’t list items. Add your store receipts with Add statement and they’ll be totaled here.</div>';
+  return '<div class="mut">From your receipts. Tap an item to check or rename it.</div>'+e.map(([n,x])=>`<details class="line" style="display:block"><summary style="display:flex;gap:10px"><span style="flex:1;min-width:0;overflow-wrap:anywhere">${esc(n)}<br><span class="mut">${esc([...x.bases].join(', '))}</span><br><span class="mut">quantity ${x.q}</span></span><span class="amt">${money(x.c)}</span></summary>${x.raw.map(r=>`<div class="line"><div>${esc(r.n)} — ${money(r.c)}<div class="mut">Receipt: ${esc(r.o)}</div></div><button data-sal="${esc(r.k)}" data-n="${esc(r.n)}" data-c="${r.c}">${data.debt[r.k]?'✓ Sal':'+ Sal'}</button></div>`).join('')}${x.raw.length>1?`<button data-salall="${esc(JSON.stringify(x.raw))}" style="width:100%">Add all to Sal’s debt</button>`:''}<div class="row" style="margin-top:6px"><input type="text" value="${esc(n)}" aria-label="Item name"><button data-rename="${esc(JSON.stringify([...x.bases]))}">Rename</button></div><div class="row" style="margin-top:6px;flex-wrap:wrap">${x.fixed?`<button data-suggest="${esc(JSON.stringify([...x.bases]))}" style="flex:1">Use suggested name</button>`:''}</div><div class="mut" style="margin-top:8px">Move to</div>${chips('data-item',n,'Groceries')}</details>`).join('')+'<div style="height:12px"></div>';
+}
+$('view').addEventListener('click',async e=>{
+  const t=e.target.closest('[data-sort],#copySal,#resetLast,#resetThis,[data-orig],[data-suggest],#addBill,#cancelBill,#saveBill,[data-sal],[data-salall],[data-unsal],#clearSal,[data-restore],[data-to],[data-month],#backBtn,[data-cat],#itemsBtn,[data-del],[data-rename]'); if(!t) return;
+  if(t.id!=='clearSal') confirmSal=false;
+  if(t.dataset.sort){
+    const f=data.files.find(x=>x.id===t.dataset.sort); if(!f) return;
+    t.disabled=true;$('msg').textContent=(await sortFile(f))?'Sorted '+f.name+' by purchase date.':"Couldn't sort that file. Try again.";
+    render();return;
+  }
+  if(t.id==='copySal'){
+    const text='The total amount I need from you for the month is '+money(Math.round(sum(Object.values(data.debt))/2));
+    try{await navigator.clipboard.writeText(text);$('salMsg').textContent='Copied. Paste it into a text to Sal.'}
+    catch(err){$('salMsg').textContent='Press and hold to copy: '+text}
+    return;
+  }
+  if(t.id==='resetThis'||t.id==='resetLast'){openReset(t.id==='resetThis'?month:lastMonth());return}
+  if(t.dataset.orig||t.dataset.suggest){
+    JSON.parse(t.dataset.orig||t.dataset.suggest).forEach(raw=>{
+      const old=itemKey({raw});
+      if(t.dataset.orig) data.fix[rawKey(raw)]=raw; else{delete data.fix[rawKey(raw)];delete data.names[itemName(raw)]}
+      const now=itemKey({raw});if(data.itemCats[old])data.itemCats[now]=data.itemCats[old];
+    });
+    render();saveErr(store.prefs());return;
+  }
+  if(t.id==='addBill'||t.id==='cancelBill'){adding=t.id==='addBill';render();return}
+  if(t.id==='saveBill'){
+    const name=$('billName').value.trim(), c=Math.round(parseFloat($('billAmt').value.replace(/[$,\s]/g,''))*100), d=$('billDate').value;
+    if(!name||!(c>0)||!d){$('msg').textContent='Enter a name, an amount above $0 and a date.';$('msg').scrollIntoView();return}
+    const [y,m,day]=d.split('-').map(Number);
+    const f={id:'f'+Date.now()+Math.floor(Math.random()*1000),name,type:'s',manual:true,rows:[{date:m+'/'+day+'/'+y,d:name,c}],ref:+new Date(y,m-1,day)};
+    t.disabled=true;
+    try{await store.put(f)}catch(err){t.disabled=false;$('msg').textContent="Couldn't save that bill. Try again.";return}
+    data.files.push(f);data.once[f.id+':0']='Bills';adding=false;which='all';
+    $('msg').textContent='Added '+name+' to Bills for '+label(monthOf(f,f.rows[0].date))+'.';
+    if(month) month=monthOf(f,f.rows[0].date);
+    render();saveErr(store.prefs());return;
+  }
+  if(t.dataset.sal!==undefined||t.dataset.salall||t.dataset.unsal!==undefined||t.id==='clearSal'){
+    const d=t.dataset;
+    if(d.sal!==undefined){if(data.debt[d.sal]) delete data.debt[d.sal]; else data.debt[d.sal]={n:d.n,c:+d.c};}
+    else if(d.salall) JSON.parse(d.salall).forEach(r=>data.debt[r.k]={n:r.n,c:r.c});
+    else if(d.unsal!==undefined) delete data.debt[d.unsal];
+    else if(confirmSal){data.debt={};confirmSal=false}
+    else{confirmSal=true;render();return}
+    render();saveErr(store.prefs());
+  }
+  else if(t.dataset.restore!==undefined){
+    if(t.dataset.item!==undefined) delete data.itemCats[t.dataset.item];
+    else delete data.once[t.dataset.id];
+    render();$('msg').textContent='Restored.';saveErr(store.prefs());
+  }
+  else if(t.dataset.to){
+    const to=t.dataset.to, id=t.dataset.id;
+    if(t.dataset.item!==undefined) data.itemCats[t.dataset.item]=to;
+    else{
+      const tx=allTx(), x=tx.find(r=>r.id===id); if(!x) return;
+      const all=t.closest('details').querySelector('input[type=checkbox]');
+      if(all&&all.checked&&to!=='Removed'){const m=merchantKey(x.d);data.cats[m]=to;tx.forEach(r=>{if(r.d&&!r.item&&!r.fixed&&merchantKey(r.d)===m)delete data.once[r.id]})}
+      else data.once[id]=to;
+    }
+    render();$('msg').textContent=to==='Removed'?'Removed. Restore it at the bottom of Overview.':'Moved to '+to+'.';saveErr(store.prefs());
+  }
+  else if(t.dataset.month||t.id==='backBtn'){month=t.dataset.month||null;sel=null;showItems=false;render();}
+  else if(t.dataset.cat){$('stmts')?.removeAttribute('open');sel=sel===t.dataset.cat?null:t.dataset.cat;showItems=false;render();}
+  else if(t.id==='itemsBtn'){showItems=!showItems;render();}
+  else if(t.dataset.del){
+    if(t.textContent!=='Tap again'){t.textContent='Tap again';return}
+    data.files=data.files.filter(f=>f.id!==t.dataset.del);await saveErr(store.del(t.dataset.del));render();
+  }else{
+    const v=t.previousElementSibling.value.trim(); if(!v) return;
+    JSON.parse(t.dataset.rename).forEach(raw=>{const old=itemKey({raw});if(data.itemCats[old])data.itemCats[v]=data.itemCats[old];data.fix[rawKey(raw)]=v});
+    render();saveErr(store.prefs());
+  }
+});
+$('view').addEventListener('keydown',e=>{if(e.key==='Enter'&&(e.target.dataset.cat||e.target.dataset.month))e.target.click()});
+$('view').addEventListener('change',e=>{
+  if(e.target.id==='sortStmt'){upload(e.target,true);return}
+  if(e.target.id==='which'){which=e.target.value;render()}
+  else if(e.target.id==='cur'){cur=e.target.value;render()}
+  else if(e.target.id==='span'){span=+e.target.value;render()}
+});
+</script>
+<script>navigator.serviceWorker?.register('sw.js');navigator.storage?.persist?.()</script>
+</body>
+</html>

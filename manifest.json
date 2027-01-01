@@ -1,0 +1,1 @@
+{"name": "My Spending", "short_name": "My Spending", "start_url": "./", "display": "standalone", "background_color": "#f4f5f2", "theme_color": "#1f6f50", "icons": [{"src": "icon.png", "sizes": "512x512", "type": "image/png"}]}
