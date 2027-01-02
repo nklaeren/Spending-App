@@ -34,8 +34,8 @@ svg{display:block;width:220px;height:220px;margin:0 auto 10px}path,circle{cursor
 <body>
 <main>
 <header style="display:flex;align-items:center;justify-content:space-between;position:relative">
-<h1>My Spending</h1><button id="menuBtn" aria-label="More options" aria-expanded="false" style="font-size:22px;line-height:1;padding:8px 14px">⋮</button>
-<div id="menu" class="card" hidden style="position:absolute;right:0;top:52px;z-index:5;box-shadow:0 8px 24px #0004;display:grid;gap:8px;padding:10px"><button id="resetAll" class="up">Reset all data</button><button id="openReport">Save report</button><button id="backup">Back up</button><label class="btn">Restore<input id="restore" type="file" accept=".json,application/json"></label></div>
+<div style="display:flex;align-items:center;gap:10px"><svg aria-hidden="true" style="width:40px;height:40px;margin:0;border-radius:10px;flex:none" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" fill="#1f6f50"/><rect x="108" y="268" width="76" height="136" rx="16" fill="#fff"/><rect x="218" y="188" width="76" height="216" rx="16" fill="#fff"/><rect x="328" y="108" width="76" height="296" rx="16" fill="#fff"/></svg><h1>My Spending</h1></div><button id="menuBtn" aria-label="More options" aria-expanded="false" style="font-size:22px;line-height:1;padding:8px 14px">⋮</button>
+<div id="menu" class="card" hidden style="position:absolute;right:0;top:52px;z-index:5;box-shadow:0 8px 24px #0004;display:grid;gap:8px;padding:10px"><button id="resetAll" class="up">Reset all data</button><button id="openReport">Save report</button><label class="btn">Restore<input id="restore" type="file" accept=".pdf,.json,application/pdf,application/json"></label></div>
 </header>
 <div id="panel"></div>
 <div class="card">
@@ -203,6 +203,15 @@ async function initStore(){
       };
     }
   }catch(e){}
+  if(window.SCR){
+    let timer=0;
+    const save=async()=>{
+      if(!(await SCR.send({type:'data',json:JSON.stringify({app:'my-spending',version:1,data})}))) throw new Error('not saved');
+      clearTimeout(timer);
+      timer=setTimeout(()=>{if(data.files.length)reportBlob().then(b=>SCR.file('Reports','Financial records (all months).pdf',b)).catch(()=>{})},800);
+    };
+    store={async load(){return SCR.data||data},put:save,del:save,prefs:save};
+  }
   if(!store){
     const save=()=>{localStorage.setItem('spend',JSON.stringify(data))};
     store={async load(){try{return JSON.parse(localStorage.getItem('spend'))||data}catch(e){return data}},put:async()=>save(),del:async()=>save(),prefs:async()=>save()};
@@ -258,11 +267,18 @@ async function upload(input,byDate){
   for(const file of files){
     $('msg').textContent='Reading '+file.name+'…';
     try{
+      const raw=await file.text();
+      if(raw.includes(MARK)){offerRestore(file.name,readBackup(raw));continue}
       const lines=await pdfLines(file);
       const {type,rows}=classify(lines);
       if(!lines.length) notes.push(file.name+" is a picture with no readable text. Download the PDF from your bank's site, or paste receipt text.");
       else if(!rows.length) notes.push("Found no purchases or items in "+file.name+'.');
-      else notes.push(await addFile(file.name,type,rows,fileDate(lines),type==='r'?publixInfo(lines,rows):null,lines.slice(0,3).join(' '),byDate?false:undefined));
+      else{
+        const had=new Set(data.files.map(f=>f.id));
+        notes.push(await addFile(file.name,type,rows,fileDate(lines),type==='r'?publixInfo(lines,rows):null,lines.slice(0,3).join(' '),byDate?false:undefined));
+        const added=window.SCR&&data.files.find(f=>!had.has(f.id));
+        if(added) await SCR.file('Statements/'+monthOf(added),file.name,file);
+      }
     }catch(e){notes.push("Couldn't open "+file.name+(e&&e.name==='PasswordException'?' (password protected).':'.'))}
   }
   $('msg').textContent=notes.join(' '); render();
@@ -285,7 +301,7 @@ function debtMonth(k){
 }
 async function resetMonth(m){
   const ids=everyTx().filter(t=>t.mk===m&&t.id).map(t=>t.id);
-  Object.keys(data.debt).filter(k=>debtMonth(k)===m).forEach(k=>delete data.debt[k]);
+  Object.keys(data.debt).filter(k=>salMonthOf(k)===m).forEach(k=>delete data.debt[k]);
   ids.forEach(id=>delete data.once[id]);
   const gone=[], changed=[];
   data.files.forEach(f=>{
@@ -301,7 +317,7 @@ async function resetMonth(m){
 }
 async function openReset(m){
   try{await ready}catch(err){return}
-  $('panel').innerHTML=`<div class="card"><h2>Remove ${label(m)} statements?</h2><p class="mut">Removes that month’s statements, receipts, added bills, Sal’s debt entries and moved or removed purchases. Other months stay. This can’t be undone, so back up first if unsure.</p><div class="row"><button id="resetNo" style="flex:1">Cancel</button><button id="resetYes" class="up" style="flex:1">Remove</button></div></div>`;
+  $('panel').innerHTML=`<div class="card"><h2>Remove ${label(m)} statements?</h2><p class="mut">Removes that month’s statements, receipts, added bills, Sal’s debt entries and moved or removed purchases. Other months stay. This can’t be undone, so save a report first if unsure.</p><div class="row"><button id="resetNo" style="flex:1">Cancel</button><button id="resetYes" class="up" style="flex:1">Remove</button></div></div>`;
   $('panel').scrollIntoView();
   $('resetNo').onclick=()=>$('panel').innerHTML='';
   $('resetYes').onclick=async e=>{
@@ -315,7 +331,7 @@ async function openReset(m){
 $('resetAll').onclick=async()=>{
   showMenu(false);
   try{await ready}catch(err){return}
-  $('panel').innerHTML=`<div class="card"><h2>Reset all data?</h2><p class="mut">Removes every statement, receipt and added bill, Sal’s debt, and all your category moves and item names. This can’t be undone, so back up first if unsure.</p><div class="row"><button id="allNo" style="flex:1">Cancel</button><button id="allYes" class="up" style="flex:1">Reset all data</button></div></div>`;
+  $('panel').innerHTML=`<div class="card"><h2>Reset all data?</h2><p class="mut">Removes every statement, receipt and added bill, Sal’s debt, and all your category moves and item names. This can’t be undone, so save a report first if unsure.</p><div class="row"><button id="allNo" style="flex:1">Cancel</button><button id="allYes" class="up" style="flex:1">Reset all data</button></div></div>`;
   $('panel').scrollIntoView();
   $('allNo').onclick=()=>$('panel').innerHTML='';
   $('allYes').onclick=async e=>{
@@ -331,19 +347,18 @@ $('resetAll').onclick=async()=>{
 // backup and restore
 async function giveFile(blob,name){
   const file=new File([blob],name,{type:blob.type});
-  if(downloads) await downloads.save({filename:name,data:blob});
+  if(window.SCR){if(!(await SCR.file('Reports',name,blob)))throw new Error('not saved')}
+  else if(downloads) await downloads.save({filename:name,data:blob});
   else if(navigator.canShare?.({files:[file]})) await navigator.share({files:[file]});
   else{const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click()}
 }
-$('backup').onclick=async()=>{
-  showMenu(false);
-  try{await ready}catch(err){return}
-  const n=new Date(), name='My Spending backup '+n.getFullYear()+'-'+pad(n.getMonth()+1)+'-'+pad(n.getDate())+'.json';
-  try{await giveFile(new Blob([JSON.stringify({app:'my-spending',version:1,data})],{type:'application/json'}),name);$('msg').textContent='Backup ready. Keep it somewhere safe, like iCloud Drive.'}
-  catch(e){if(e?.name!=='AbortError')$('msg').textContent="Couldn't make the backup. Try again."}
-};
+// the report carries a copy of all app data after the PDF itself, so one file restores everything
+const MARK='%MYSPENDING:';
+const pack=v=>{const b=new TextEncoder().encode(JSON.stringify(v));let x='';for(let i=0;i<b.length;i+=8192)x+=String.fromCharCode(...b.subarray(i,i+8192));return btoa(x)};
+const unpack=t=>new TextDecoder().decode(Uint8Array.from(atob(t),c=>c.charCodeAt(0)));
 function readBackup(text){
-  const b=JSON.parse(text), d=b&&b.data;
+  const at=text.lastIndexOf(MARK);
+  const b=JSON.parse(at<0?text:unpack(text.slice(at+MARK.length).match(/^[A-Za-z0-9+\/=]+/)[0])), d=b&&b.data;
   const ok=b.app==='my-spending'&&Array.isArray(d.files)&&d.files.every(f=>/^f\d+$/.test(f.id)&&typeof f.name==='string'&&(f.type==='s'||f.type==='r')&&Array.isArray(f.rows)&&f.rows.every(r=>Number.isFinite(r.c)));
   if(!ok) throw new Error('not a backup');
   return {cats:{},names:{},once:{},itemCats:{},debt:{},fix:{},...d};
@@ -354,33 +369,32 @@ async function restore(next){
   for(const f of old) if(!next.files.some(x=>x.id===f.id)) await store.del(f.id);
   data=next; await store.prefs();
 }
+function offerRestore(name,next){
+  $('panel').innerHTML=`<div class="card"><h2>Restore everything from this file?</h2><p class="mut">${esc(name)} replaces what’s in the app now with all the months saved in it.</p><div class="row"><button id="noRestore" style="flex:1">Cancel</button><button id="yesRestore" class="primary" style="flex:1">Restore</button></div></div>`;
+  $('panel').scrollIntoView();
+  $('noRestore').onclick=()=>$('panel').innerHTML='';
+  $('yesRestore').onclick=async ev=>{
+    ev.target.disabled=true;
+    try{await restore(next);$('msg').textContent='Everything was restored.'}
+    catch(err){$('msg').textContent="Restore didn't finish. Try it again."}
+    $('panel').innerHTML='';month=null;sel=null;salPick=null;render();
+  };
+}
 $('restore').onchange=async e=>{
   const file=e.target.files[0]; e.target.value=''; if(!file) return;
   showMenu(false);
   try{await ready}catch(err){return}
   let next;
-  try{next=readBackup(await file.text())}catch(err){$('msg').textContent="That isn't a My Spending backup file.";return}
-  $('panel').innerHTML=`<div class="card"><h2>Restore this backup?</h2><p class="mut">${esc(file.name)} has ${next.files.length} saved file${next.files.length===1?'':'s'}. It replaces what's in the app now.</p><div class="row"><button id="noRestore" style="flex:1">Cancel</button><button id="yesRestore" class="primary" style="flex:1">Restore</button></div></div>`;
-  $('noRestore').onclick=()=>$('panel').innerHTML='';
-  $('yesRestore').onclick=async ev=>{
-    ev.target.disabled=true;
-    try{await restore(next);$('msg').textContent='Backup restored.'}
-    catch(err){$('msg').textContent="Restore didn't finish. Try it again."}
-    $('panel').innerHTML='';render();
-  };
+  try{next=readBackup(await file.text())}catch(err){$('msg').textContent="That isn't a saved My Spending report.";return}
+  offerRestore(file.name,next);
 };
 $('openReport').onclick=async()=>{
   showMenu(false);
   try{await ready}catch(err){return}
-  const n=new Date(), nowKey=key(n.getFullYear(),n.getMonth()), months=[...new Set([lastMonth(),nowKey,...monthsIn(allTx())])].sort().reverse();
-  const pick=tab==='history'&&month?month:tab==='compare'&&cur?cur:lastMonth();
-  $('panel').innerHTML=`<div class="card"><h2>Save report</h2><select id="repMonth" aria-label="Report month">${months.map(k=>`<option value="${k}" ${k===pick?'selected':''}>${label(k)}</option>`).join('')}</select><div class="row" style="margin-top:8px"><button id="repCancel" style="flex:1">Cancel</button><button id="repSave" class="primary" style="flex:1">Save report</button></div></div>`;
-  $('repCancel').onclick=()=>$('panel').innerHTML='';
-  $('repSave').onclick=()=>saveReport($('repMonth').value);
+  await saveReport();
 };
-function buildReport(k){
-  const doc=new jspdf.jsPDF({unit:'pt',format:'letter'}), tx=allTx().filter(t=>t.mk===k&&!t.hidden);
-  const all=allTx().filter(t=>t.mk===k), clean=v=>String(v).replace(/[’‘]/g,"'").replace(/[—–]/g,'-').replace(/[^\x20-\x7e\xa0-\xff]/g,'');
+function buildReport(){
+  const doc=new jspdf.jsPDF({unit:'pt',format:'letter'}), every=allTx(), clean=v=>String(v).replace(/[’‘]/g,"'").replace(/[—–]/g,'-').replace(/[^\x20-\x7e\xa0-\xff]/g,'');
   let y=60;
   const row=(a,b,size=11,bold=false)=>{
     doc.setFont('helvetica',bold?'bold':'normal').setFontSize(size);
@@ -388,6 +402,11 @@ function buildReport(k){
     if(y+h>750){doc.addPage();y=60}
     doc.text(lines,54,y);if(b!==undefined)doc.text(clean(b),558,y,{align:'right'});y+=h;
   };
+  const months=[...new Set([...monthsIn(every),...data.files.filter(f=>f.type==='r').map(f=>monthOf(f)),...Object.keys(data.debt).map(salMonthOf)])].sort().reverse();
+  if(!months.length) row('Financial records - nothing added yet',undefined,18,true);
+  months.forEach((k,n)=>{
+  if(n){doc.addPage();y=60}
+  const all=every.filter(t=>t.mk===k), tx=all.filter(t=>!t.hidden);
   row('Financial records - '+label(k),undefined,18,true);
   row('Net spending (Work not included)',money(spend(all)),13,true);y+=8;
   CATS.forEach(c=>row(c,money(sum(all.filter(t=>t.cat===c)))));
@@ -396,16 +415,20 @@ function buildReport(k){
   data.files.filter(f=>f.type==='r'&&monthOf(f)===k).forEach(f=>f.rows.forEach(r=>{const n=itemKey(r);if(!n||data.itemCats[n]==='Removed')return;const x=items[n]||(items[n]={q:0,c:0});x.q+=r.q;x.c+=r.c}));
   const list=Object.entries(items).sort((a,b)=>b[1].c-a[1].c);
   if(list.length){y+=10;row('Items from receipts',undefined,13,true);list.forEach(([n,x])=>row(n+'  x'+x.q,money(x.c),10))}
+  const sal=Object.keys(data.debt).filter(x=>salMonthOf(x)===k).map(x=>data.debt[x]);
+  if(sal.length){y+=10;row("Sal's debt",money(Math.round(sum(sal)/2)),13,true);sal.forEach(v=>row(v.n,money(v.c),10))}
+  });
   return doc;
 }
-async function saveReport(k){
-  const name='Financial records '+k+'.pdf';
+async function reportBlob(){
+  return new Blob([buildReport().output('blob'),'\n'+MARK+pack({app:'my-spending',version:1,data})+'\n'],{type:'application/pdf'});
+}
+async function saveReport(){
+  const n=new Date(), name='Financial records '+n.getFullYear()+'-'+pad(n.getMonth()+1)+'-'+pad(n.getDate())+'.pdf';
   try{
-    const blob=buildReport(k).output('blob'), file=new File([blob],name,{type:'application/pdf'});
-    if(downloads) await downloads.save({filename:name,data:blob});
-    else if(navigator.canShare?.({files:[file]})) await navigator.share({files:[file]});
-    else{const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click()}
-    $('panel').innerHTML='';$('msg').textContent='Report for '+label(k)+' is ready.';
+    const blob=await reportBlob();
+    await giveFile(blob,name);
+    $('msg').textContent='Report saved with every month in it. Keep it unedited so it can be restored.';
   }catch(e){if(e?.name!=='AbortError')$('msg').textContent="Couldn't save the report. Try again."}
 }
 for(let i=0;i<24;i++){const n=new Date(),k=back(key(n.getFullYear(),n.getMonth()),i);$('forMonth').add(new Option(label(k),k,k===lastMonth(),k===lastMonth()))}
@@ -482,14 +505,19 @@ const allTx=()=>everyTx().filter(t=>t.cat!=='Removed');
 const monthsIn=tx=>[...new Set(tx.map(t=>t.mk))].sort().reverse();
 const salBtn=(k,n,c)=>`<button data-sal="${esc(k)}" data-n="${esc(n)}" data-c="${c}" style="display:block;width:100%;margin-top:6px">${data.debt[k]?'✓ In Sal’s debt (tap to take out)':'Add to Sal’s debt'}</button>`;
 let confirmSal=false;
+let salPick=null;
+const salMonthOf=k=>{const v=data.debt[k];if(/^\d{4}-\d\d$/.test(v.m))return v.m;v.m=debtMonth(k)||lastMonth();Promise.resolve().then(()=>store.prefs());return v.m};
+const salShown=()=>salPick||(tab==='history'&&month?month:lastMonth());
+const salList=()=>Object.entries(data.debt).filter(([k])=>salMonthOf(k)===salShown());
 function salHtml(){
-  const l=Object.entries(data.debt), total=sum(l.map(([,v])=>v));
-  let h=`<div class="card"><h2>Sal’s Debt</h2>`;
-  if(!l.length) return h+'<div class="mut">Tap a purchase or grocery item, then “Add to Sal’s debt”.</div></div>';
+  const m=salShown(), l=salList(), total=sum(l.map(([,v])=>v));
+  const months=[...new Set([m,lastMonth(),...Object.keys(data.debt).map(salMonthOf)])].sort().reverse();
+  let h=`<div class="card"><h2>Sal’s Debt</h2><select id="salMonth" aria-label="Sal’s debt month">${months.map(k=>`<option value="${k}" ${k===m?'selected':''}>${label(k)}</option>`).join('')}</select>`;
+  if(!l.length) return h+'<p class="mut">Nothing for '+label(m)+'. Tap a purchase or grocery item, then “Add to Sal’s debt”.</p></div>';
   h+=l.map(([k,v])=>`<div class="line"><div>${esc(v.n)}</div><span class="amt">${money(v.c)}</span><button class="x" data-unsal="${esc(k)}" aria-label="Take out">✕</button></div>`).join('');
   h+=`<div class="line"><div>Total</div><span class="amt">${money(total)}</span></div><div class="line" style="font-size:20px"><div><b>Sal owes you</b></div><span class="amt">${money(Math.round(total/2))}</span></div>`;
   h+=`<button id="copySal" class="primary" style="width:100%;margin-top:6px">Copy message for Sal</button><div id="salMsg" class="mut" role="status" style="margin-top:6px;user-select:text"></div>`;
-  return h+`<button id="clearSal" style="width:100%;margin-top:6px">${confirmSal?'Tap again to clear the list':'Sal paid — clear list'}</button></div>`;
+  return h+`<button id="clearSal" style="width:100%;margin-top:6px">${confirmSal?'Tap again to clear '+monthName(m):'Sal paid — clear '+monthName(m)}</button></div>`;
 }
 const chips=(attr,val,now)=>`<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px">${CATS.filter(c=>c!==now).map(c=>`<button data-to="${c}" ${attr}="${esc(val)}">${c}</button>`).join('')}<button data-to="Removed" class="up" ${attr}="${esc(val)}">Remove from list</button></div>`;
 let adding=false;
@@ -609,7 +637,7 @@ function render(){
   $('view').querySelectorAll('details>summary').forEach(x=>{if(open_.includes(x.textContent.replace(/\d+/g,'')))x.parentNode.open=true});
   search();
 }
-document.querySelector('.tabs').onclick=e=>{const b=e.target.closest('[data-tab]');if(!b)return;tab=b.dataset.tab;adding=false;sel=null;showItems=false;month=null;render()};
+document.querySelector('.tabs').onclick=e=>{const b=e.target.closest('[data-tab]');if(!b)return;tab=b.dataset.tab;salPick=null;adding=false;sel=null;showItems=false;month=null;render()};
 function itemsHtml(rec){
   const g={};
   rec.forEach(f=>f.rows.forEach(r=>{const n=itemKey(r);if(!n)return;if((data.itemCats[n]||'Groceries')!=='Groceries')return;const x=g[n]||(g[n]={q:0,c:0,raw:[],bases:new Set,fixed:false});x.q+=r.q;x.c+=r.c;x.bases.add(r.raw);if(data.fix[rawKey(r.raw)])x.fixed=true;x.raw.push({k:f.id+':r'+f.rows.indexOf(r),n:n+' ×'+r.q,o:r.raw,c:r.c})}));
@@ -626,8 +654,8 @@ $('view').addEventListener('click',async e=>{
     render();return;
   }
   if(t.id==='copySal'){
-    const text='The total amount I need from you for the month is '+money(Math.round(sum(Object.values(data.debt))/2));
-    try{await navigator.clipboard.writeText(text);$('salMsg').textContent='Copied. Paste it into a text to Sal.'}
+    const text='The total amount I need from you for the month is '+money(Math.round(sum(salList().map(([,v])=>v))/2));
+    try{if(window.SCR)await SCR.send({type:'copy',text});else await navigator.clipboard.writeText(text);$('salMsg').textContent='Copied. Paste it into a text to Sal.'}
     catch(err){$('salMsg').textContent='Press and hold to copy: '+text}
     return;
   }
@@ -655,10 +683,10 @@ $('view').addEventListener('click',async e=>{
   }
   if(t.dataset.sal!==undefined||t.dataset.salall||t.dataset.unsal!==undefined||t.id==='clearSal'){
     const d=t.dataset;
-    if(d.sal!==undefined){if(data.debt[d.sal]) delete data.debt[d.sal]; else data.debt[d.sal]={n:d.n,c:+d.c};}
-    else if(d.salall) JSON.parse(d.salall).forEach(r=>data.debt[r.k]={n:r.n,c:r.c});
+    if(d.sal!==undefined){if(data.debt[d.sal]) delete data.debt[d.sal]; else{data.debt[d.sal]={n:d.n,c:+d.c};salPick=salMonthOf(d.sal)}}
+    else if(d.salall) JSON.parse(d.salall).forEach(r=>{data.debt[r.k]={n:r.n,c:r.c};salPick=salMonthOf(r.k)});
     else if(d.unsal!==undefined) delete data.debt[d.unsal];
-    else if(confirmSal){data.debt={};confirmSal=false}
+    else if(confirmSal){salList().forEach(([k])=>delete data.debt[k]);confirmSal=false}
     else{confirmSal=true;render();return}
     render();saveErr(store.prefs());
   }
@@ -678,7 +706,7 @@ $('view').addEventListener('click',async e=>{
     }
     render();$('msg').textContent=to==='Removed'?'Removed. Restore it at the bottom of Overview.':'Moved to '+to+'.';saveErr(store.prefs());
   }
-  else if(t.dataset.month||t.id==='backBtn'){month=t.dataset.month||null;sel=null;showItems=false;render();}
+  else if(t.dataset.month||t.id==='backBtn'){month=t.dataset.month||null;salPick=null;sel=null;showItems=false;render();}
   else if(t.dataset.cat){$('stmts')?.removeAttribute('open');sel=sel===t.dataset.cat?null:t.dataset.cat;showItems=false;render();}
   else if(t.id==='itemsBtn'){showItems=!showItems;render();}
   else if(t.dataset.del){
@@ -692,6 +720,7 @@ $('view').addEventListener('click',async e=>{
 });
 $('view').addEventListener('keydown',e=>{if(e.key==='Enter'&&(e.target.dataset.cat||e.target.dataset.month))e.target.click()});
 $('view').addEventListener('change',e=>{
+  if(e.target.id==='salMonth'){salPick=e.target.value;confirmSal=false;render();return}
   if(e.target.id==='sortStmt'){upload(e.target,true);return}
   if(e.target.id==='which'){which=e.target.value;render()}
   else if(e.target.id==='cur'){cur=e.target.value;render()}
